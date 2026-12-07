@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>backstep</title>
+<style>
+  :root { --bg:#0f1117; --panel:#161a23; --line:#222838; --ink:#dfe5ee; --dim:#7d879b; --cur:#26324d; --accent:#6ea8ff; --chg:#f5c46b; --err:#ff7a7a; --ok:#5fd39a; }
+  * { box-sizing:border-box }
+  html, body { height:100%; margin:0 }
+  body { background:var(--bg); color:var(--ink); font:13px/1.45 ui-sans-serif, system-ui, sans-serif; display:grid; grid-template-rows:auto auto 1fr 170px; }
+  code, .mono, pre { font-family:ui-monospace, "JetBrains Mono", Menlo, monospace; font-size:12.5px }
+  header { display:flex; align-items:center; gap:14px; padding:8px 14px; background:var(--panel); border-bottom:1px solid var(--line) }
+  header b { font-size:15px } header b span { color:var(--accent) }
+  .btns { display:flex; gap:4px }
+  button { background:#1f2533; color:var(--ink); border:1px solid #2b3347; border-radius:6px; padding:4px 9px; cursor:pointer; font:inherit }
+  button:hover { border-color:var(--accent) } button.back { color:#c7b3ff }
+  #where { color:var(--dim); margin-left:auto } #where b { color:var(--ink) }
+  .timeline { position:relative; padding:6px 14px 4px; background:var(--panel); border-bottom:1px solid var(--line) }
+  #slider { width:100%; accent-color:var(--accent) }
+  #marks { position:relative; height:8px } #marks i { position:absolute; top:0; width:2px; height:8px; background:var(--err) }
+  main { display:grid; grid-template-columns:1fr 380px; min-height:0 }
+  #src { overflow:auto; border-right:1px solid var(--line) }
+  .ln { display:grid; grid-template-columns:14px 34px 44px 1fr; white-space:pre; }
+  .ln .bp { cursor:pointer; text-align:center; color:transparent } .ln .bp.on { color:var(--err) }
+  .ln .no { color:#4d566b; text-align:right; padding-right:8px; cursor:pointer }
+  .ln .heat { color:#4d566b; font-size:10.5px; text-align:right; padding-right:8px }
+  .ln.cur { background:var(--cur) } .ln.cur .no { color:var(--accent) }
+  .ln .inline { color:var(--chg); opacity:.85; margin-left:18px }
+  .kw { color:#c79bff } .str { color:#a5d6a7 } .num { color:#f6b37f } .com { color:#5d6b85; font-style:italic } .fn { color:#82aaff }
+  aside { overflow:auto; padding:0 0 20px }
+  h3 { margin:14px 14px 6px; font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim) }
+  .frame { padding:3px 14px; cursor:pointer } .frame.sel { background:var(--cur) } .frame small { color:var(--dim) }
+  .var { display:grid; grid-template-columns:auto 1fr auto; gap:8px; padding:3px 14px; align-items:start }
+  .var .n { color:#9ecbff } .var .v { word-break:break-all } .var.chg .v { color:var(--chg) } .var.chg .n::after { content:" ●"; color:var(--chg); font-size:9px }
+  .var a { color:var(--dim); cursor:pointer; white-space:nowrap } .var a:hover { color:var(--accent) }
+  #hist { margin:0 14px; padding:8px; background:#11151d; border-radius:6px; display:none } #hist div { cursor:pointer; padding:1px 0 } #hist div:hover { color:var(--accent) }
+  #out { margin:0; padding:8px 14px; overflow:auto; background:#0b0d12; border-top:1px solid var(--line); white-space:pre-wrap }
+  #out .last { background:#2a3550 }
+  .pill { padding:1px 7px; border-radius:99px; background:#2a3142; color:var(--dim); font-size:11px }
+  .pill.err { background:#4a2228; color:var(--err) }
+  input[type=search] { background:#11151d; border:1px solid #2b3347; color:var(--ink); border-radius:6px; padding:4px 8px; width:180px }
+</style>
+</head>
+<body>
+<header>
+  <b><span>back</span>step</b>
+  <div class="btns" title="Shift = step over, Alt = step out">
+    <button class="back" id="b-run" title="reverse-continue to previous breakpoint (Shift+F8)">⏮</button>
+    <button class="back" id="b-out" title="step back out: to the line that called this function">⇤</button>
+    <button class="back" id="b-over" title="step back over (Shift+←)">↶</button>
+    <button class="back" id="b-into" title="step back (←)">←</button>
+    <button id="f-into" title="step (→)">→</button>
+    <button id="f-over" title="step over (Shift+→)">↷</button>
+    <button id="f-out" title="step out">⇥</button>
+    <button id="f-run" title="continue to next breakpoint (F8)">⏭</button>
+  </div>
+  <input type="search" id="search" placeholder="when was a value…">
+  <span id="where"></span>
+</header>
+<div class="timeline"><input type="range" id="slider" min="1" value="1"><div id="marks"></div></div>
+<main>
+  <div id="src"></div>
+  <aside>
+    <h3>Call stack</h3><div id="stack"></div>
+    <h3>Variables <span class="pill" id="kind"></span></h3><div id="vars"></div>
+    <div id="hist"></div>
+  </aside>
+</main>
+<pre id="out"></pre>
+<script>
+const $ = s => document.querySelector(s);
+const api = (p, q = {}) => fetch(`/api/${p}?` + new URLSearchParams(q)).then(r => r.json());
+let meta, step = 1, state, selFrame = 0, shownFile = null;
+const bps = new Set(); // "fileId:line"
+
+const KW = /\b(def|class|return|if|elif|else|for|while|in|not|and|or|import|from|as|with|try|except|finally|raise|lambda|yield|None|True|False|pass|break|continue|global|nonlocal|is|del|assert|async|await)\b/g;
+function hl(line) {
+  const esc = line.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  // strings and comments first, then keywords/numbers outside them
+  return esc.replace(/(#.*$)|("[^"]*"|'[^']*')|(\b\d+(\.\d+)?\b)|\b(def|class)\s+(\w+)/g, (m, com, str, num, _f, kw, name) =>
+    com ? `<span class="com">${com}</span>` : str ? `<span class="str">${str}</span>` : num ? `<span class="num">${num}</span>`
+    : `<span class="kw">${kw}</span> <span class="fn">${name}</span>`).replace(/(<span[^>]*>.*?<\/span>)|([^<]+)/g, (m, tag, txt) => tag || txt.replace(KW, '<span class="kw">$1</span>'));
+}
+
+async function renderSource(fileId) {
+  if (shownFile === fileId) return;
+  shownFile = fileId;
+  const f = meta.files.find(x => x.id === fileId);
+  const cov = await api('coverage', { file: fileId });
+  $('#src').innerHTML = f.source.split('\n').map((l, i) => {
+    const n = i + 1, c = cov[n] || '';
+    return `<div class="ln" id="L${n}"><span class="bp ${bps.has(fileId + ':' + n) ? 'on' : ''}" data-n="${n}">●</span><span class="no" data-n="${n}">${n}</span><span class="heat">${c ? c + '×' : ''}</span><span class="code">${hl(l) || ' '}<span class="inline"></span></span></div>`;
+  }).join('');
+  for (const el of document.querySelectorAll('.bp, .no')) el.onclick = () => {
+    const k = fileId + ':' + el.dataset.n;
+    bps.has(k) ? bps.delete(k) : bps.add(k);
+    el.parentElement.querySelector('.bp').classList.toggle('on', bps.has(k));
+  };
+}
+
+async function go(s) {
+  step = Math.max(1, Math.min(meta.steps, s));
+  state = await api('state', { step });
+  selFrame = 0;
+  render();
+}
+
+async function render() {
+  const fr = state.stack[selFrame];
+  await renderSource(fr.file_id);
+  document.querySelectorAll('.ln.cur').forEach(e => e.classList.remove('cur'));
+  document.querySelectorAll('.inline').forEach(e => e.textContent = '');
+  const cur = $('#L' + fr.line);
+  if (cur) {
+    cur.classList.add('cur');
+    cur.scrollIntoView({ block: 'nearest' });
+    // inline values: what the previous line just changed
+    if (selFrame === 0 && fr.changed.length)
+      cur.previousElementSibling && (cur.previousElementSibling.querySelector('.inline').textContent = fr.changed.map(n => `${n} = ${fr.locals[n] ?? '∅'}`).join('   ').slice(0, 140));
+  }
+  $('#slider').value = step;
+  $('#where').innerHTML = `step <b>${step.toLocaleString()}</b> / ${meta.steps.toLocaleString()} · ${state.kind}`;
+  $('#kind').textContent = fr.func;
+  $('#stack').innerHTML = state.stack.map((f, i) =>
+    `<div class="frame ${i === selFrame ? 'sel' : ''}" data-i="${i}">${f.func} <small>${f.file.split('/').pop()}:${f.line}</small></div>`).join('');
+  document.querySelectorAll('.frame').forEach(e => e.onclick = () => { selFrame = +e.dataset.i; render(); });
+  const names = Object.keys(fr.locals);
+  $('#vars').innerHTML = names.length ? names.map(n =>
+    `<div class="var ${fr.changed.includes(n) ? 'chg' : ''}"><span class="n mono">${n}</span><span class="v mono">${fr.locals[n].replace(/</g, '&lt;')}</span>
+     <span><a data-o="${n}" title="jump to the line that gave it this value">⟲ origin</a> <a data-h="${n}" title="every value it took">history</a></span></div>`).join('')
+    : '<div class="var"><span class="v" style="color:var(--dim)">no locals yet</span></div>';
+  document.querySelectorAll('[data-o]').forEach(a => a.onclick = async () => {
+    const o = await api('origin', { frame: fr.frame_id, name: a.dataset.o, step });
+    if (o.step) go(o.step);
+  });
+  document.querySelectorAll('[data-h]').forEach(a => a.onclick = async () => {
+    const h = await api('history', { frame: fr.frame_id, name: a.dataset.h });
+    $('#hist').style.display = 'block';
+    $('#hist').innerHTML = `<b>${a.dataset.h}</b> took ${h.length} values:` + h.map(x => `<div class="mono" data-s="${x.step}">@${x.step}  ${x.value.replace(/</g, '&lt;')}</div>`).join('');
+    document.querySelectorAll('#hist [data-s]').forEach(d => d.onclick = () => go(+d.dataset.s));
+  });
+  const out = state.output;
+  $('#out').innerHTML = out.replace(/</g, '&lt;') || '<span style="color:var(--dim)">(no output yet at this step)</span>';
+  $('#out').scrollTop = 1e9;
+}
+
+async function nav(op, dir) {
+  const r = await api('nav', { step, op, dir, bps: [...bps].join(',') });
+  go(r.step);
+}
+
+(async () => {
+  meta = await api('meta');
+  document.title = 'backstep · ' + meta.meta.script.split('/').pop();
+  $('#slider').max = meta.steps;
+  $('#slider').oninput = e => go(+e.target.value);
+  $('#marks').innerHTML = meta.exceptions.map(e => `<i style="left:${(e.step / meta.steps) * 100}%" title="${e.value}"></i>`).join('');
+  for (const [id, op, dir] of [['b-run', 'run', -1], ['b-out', 'out', -1], ['b-over', 'over', -1], ['b-into', 'into', -1], ['f-into', 'into', 1], ['f-over', 'over', 1], ['f-out', 'out', 1], ['f-run', 'run', 1]])
+    $('#' + id).onclick = () => nav(op, dir);
+  addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT') return;
+    const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (d) { e.preventDefault(); nav(e.altKey ? 'out' : e.shiftKey ? 'over' : 'into', d); }
+    if (e.key === 'F8') nav('run', e.shiftKey ? -1 : 1);
+    if (e.key === 'End') go(meta.steps);
+    if (e.key === 'Home') go(1);
+  });
+  $('#search').onkeydown = async e => {
+    if (e.key !== 'Enter') return;
+    const hits = await api('search', { text: e.target.value });
+    $('#hist').style.display = 'block';
+    $('#hist').innerHTML = `<b>“${e.target.value}”</b> appeared in ${hits.length} values:` + hits.map(h => `<div class="mono" data-s="${h.step}">@${h.step} ${h.func}: ${h.name} = ${h.value.replace(/</g, '&lt;')}</div>`).join('');
+    document.querySelectorAll('#hist [data-s]').forEach(d => d.onclick = () => go(+d.dataset.s));
+  };
+  go(meta.meta.error ? meta.steps : 1);
+})();
+</script>
+</body>
+</html>
