@@ -8,7 +8,8 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from backstep.recorder import Recorder  # noqa: E402
 
-W = os.path.join(os.path.dirname(__file__), "workload.py")
+HERE = os.path.dirname(os.path.abspath(__file__))
+W = os.path.join(HERE, "workload.py")
 
 
 def plain():
@@ -63,11 +64,14 @@ def best(f, n=3):
 if __name__ == "__main__":
     devnull = open(os.devnull, "w")
     real = sys.stdout
-    sys.stdout = devnull
-    tp, _ = best(plain)
-    tm, steps = best(monitored)
-    ts, _ = best(settraced)
-    sys.stdout = real
-    print(f"plain run              {tp * 1000:8.1f} ms")
-    print(f"backstep (monitoring)  {tm * 1000:8.1f} ms  {tm / tp:5.1f}x   {steps:,} steps, {steps / tm / 1e6:.2f} M steps/s")
-    print(f"same recorder, settrace{ts * 1000:8.1f} ms  {ts / tp:5.1f}x")
+    for name in ("workload.py", "libheavy.py"):
+        W = os.path.join(HERE, name)
+        sys.stdout = devnull
+        tp, _ = best(plain)
+        tm, steps = best(monitored)
+        ts, _ = best(settraced)
+        sys.stdout = real
+        print(f"--- {name}")
+        print(f"plain run              {tp * 1000:8.1f} ms")
+        print(f"backstep (monitoring)  {tm * 1000:8.1f} ms  {tm / tp:5.1f}x   {steps:,} steps, {steps / tm / 1e6:.2f} M steps/s")
+        print(f"same recorder, settrace{ts * 1000:8.1f} ms  {ts / tp:5.1f}x")

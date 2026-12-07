@@ -107,25 +107,31 @@ that moment.
 
 ## Overhead, measured honestly
 
-`bench/overhead.py` runs a small workload (build a 3000-node graph, Dijkstra,
-regex word counts through `re`/`json`/`heapq`) three ways:
+`bench/overhead.py` runs two workloads three ways (best of 3, Python 3.13, idle 4-vCPU VM):
 
-| | time | slowdown |
+* `workload.py`: busy user code (build a 3000-node graph, Dijkstra, word counts).
+* `libheavy.py`: a little user code driving a lot of pure-Python stdlib
+  (`fractions`, `statistics`, `textwrap`), the typical shape of application code.
+
+| | user-code heavy | library heavy |
 |---|---:|---:|
-| plain Python 3.13 | 4.7 ms | 1x |
-| backstep (`sys.monitoring`) | 595 ms | 127x |
-| same recorder driven by `sys.settrace` | 826 ms | 176x |
+| plain Python | 3.6–3.9 ms | 3.7–5.8 ms |
+| backstep (`sys.monitoring`) | 420–451 ms (**~117x**) | 6.7–10.7 ms (**~1.9x**) |
+| same recorder driven by `sys.settrace` | 382–457 ms (~110x) | 23.5–33.6 ms (~6x) |
 
-That is 50,238 recorded steps, about 12 µs each. Recording every line with
-its variable changes is expensive in pure Python, and this is the price; it is
-fine for reproducing a bug, not for production. Two things in the numbers are
-worth noting:
+What the numbers say:
 
-* Most of the remaining cost is building reprs of containers that a line
-  touched (`dist[v] = nd` means `dist` has to be looked at again).
-* The gap to `settrace` is entirely library code: with `sys.monitoring`, the
-  `heapq`/`re`/`json` calls stop costing anything after their first call.
+* **Every recorded line costs about 8 µs** (50,238 steps in ~430 ms), mostly
+  building reprs of the containers a line touched (`dist[v] = nd` means `dist`
+  has to be looked at again). For tight loops in your own code, that is the
+  price of recording everything; `sys.monitoring` doesn't help there, the two
+  mechanisms are within noise of each other.
+* **Library code is where PEP 669 wins**: after the first call, stdlib frames
+  cost nothing, so a program that mostly runs library code records at ~2x
+  instead of ~6x with `settrace`, which still pays a call into Python for every
+  library function call.
 
+Fine for reproducing a bug, not for production.
 Steps are capped (`--max-steps`, default 2M); a truncated recording says so.
 
 ## Limits
@@ -145,7 +151,7 @@ backstep/navigate.py   stepping in both directions, origin, history, search
 backstep/server.py     JSON API + static UI (stdlib http.server)
 backstep/static/       the debugger UI
 examples/checkout.py   the mutable-default bug from above
-bench/overhead.py      monitoring vs settrace vs plain
+bench/overhead.py      monitoring vs settrace vs plain, two workloads
 tests/                 recursion, generators, exceptions, aliases, output, UI API
 ```
 
